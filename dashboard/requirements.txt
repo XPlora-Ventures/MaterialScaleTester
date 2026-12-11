@@ -3,5 +3,4 @@ flask-socketio>=5.3
 flask-sock>=0.7
 tinytuya==1.15.0
 eventlet>=0.35
-psycopg2-binary>=2.9
-psycogreen>=1.0.2
+requests>=2.31

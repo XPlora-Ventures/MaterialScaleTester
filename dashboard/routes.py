@@ -67,7 +67,7 @@ def create_blueprint(device_mgr: DeviceManager, store: MstStore, plug: PlugContr
 
     def _db_required():
         if not store.enabled:
-            return jsonify({"error": "database not configured (DATABASE_URL)"}), 503
+            return jsonify({"error": "database not configured (SUPABASE_URL / SUPABASE_KEY)"}), 503
         return None
 
     @bp.route("/api/history")
@@ -82,7 +82,7 @@ def create_blueprint(device_mgr: DeviceManager, store: MstStore, plug: PlugContr
             frm, to = rng
         else:
             frm, to = _parse_range()
-        s = store.series(frm, to, run_id, max_points=request.args.get("points", 1500, type=int))
+        s = store.series(frm, to, run_id, max_points=request.args.get("points", 900, type=int))
         return jsonify({
             "from": frm.timestamp(), "to": to.timestamp(),
             "step": s["step"], "points": s["points"],
@@ -133,8 +133,6 @@ def create_blueprint(device_mgr: DeviceManager, store: MstStore, plug: PlugContr
             w = csv.writer(buf)
             w.writerow(header)
             for row in store.export_rows(frm, to, run_id):
-                row = list(row)
-                row[0] = row[0].isoformat()
                 w.writerow(["" if v is None else int(v) if isinstance(v, bool) else v for v in row])
                 if buf.tell() > 64_000:
                     yield buf.getvalue()
