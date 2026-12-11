@@ -12,7 +12,7 @@
 #include "pin_definitions.h"
 #include "wifi_config.h"
 
-#define FW_VERSION   "2.1.0"
+#define FW_VERSION   "2.2.0"
 #define TELEMETRY_MS  2000
 #define RUN_SAVE_MS   60000   // how often to checkpoint phase time-left to NVS
 
@@ -469,6 +469,15 @@ static void handleCommand(const char *payload) {
         uint32_t tgt = doc["target_cycles"] | 0;
         cycleEngineStart(hms, rms, cms, tgt);
     } else if (strcmp(cmd, "stop")   == 0) { cycleEngineStop(); }
+    else if (strcmp(cmd, "set_count") == 0) {
+        // Operator correction of the completed-cycle count (e.g. after swapping
+        // the board). Allowed in any state; target check uses >= so it stays safe.
+        if (doc["val"].is<uint32_t>()) {
+            g_cycle_count = doc["val"].as<uint32_t>();
+            cycleCountSave();
+            Serial.printf("[CYCLE] count set to %lu by operator\n", (unsigned long)g_cycle_count);
+        }
+    }
     else if (strcmp(cmd, "reset_count") == 0) {
         if (g_cycle_state == CycleState::IDLE) {
             cycleCountReset();

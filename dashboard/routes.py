@@ -12,7 +12,7 @@ from plug import PlugController
 # Commands worth keeping in the event log (manual output toggles included,
 # since they explain otherwise odd-looking telemetry).
 _LOGGED_CMDS = {
-    "start", "stop", "pause", "resume", "reset_count", "set_phase_config",
+    "start", "stop", "pause", "resume", "reset_count", "set_count", "set_phase_config",
     "set_humidity", "set_drier", "set_pump", "reset_thermal_fault",
 }
 

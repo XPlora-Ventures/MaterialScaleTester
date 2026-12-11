@@ -234,6 +234,7 @@
     <div class="row">
       <label>Completed cycles</label>
       <span id="cycleCountVal" style="font-size:1rem;color:#f3f4f6;font-variant-numeric:tabular-nums;min-width:40px">—</span>
+      <button class="btn ghost" onclick="setCount()" style="font-size:0.78rem;padding:5px 12px">Set count</button>
       <button class="btn ghost" id="btnResetCount" onclick="resetCount()" style="font-size:0.78rem;padding:5px 12px">Reset count</button>
       <span style="font-size:0.75rem;color:#6b7280">kept across Start/Stop and reboots</span>
     </div>
@@ -578,6 +579,15 @@ function cyclePauseResume() {
   }
 }
 function cycleStop()        { sendCmd({ cmd: "stop" }); }
+
+function setCount() {
+  const cur = document.getElementById("cycleCountVal").textContent;
+  const v = prompt("Set the number of COMPLETED cycles.\n(If the tester is currently running cycle N, enter N − 1.)", cur === "—" ? "" : cur);
+  if (v === null) return;
+  const n = parseInt(v, 10);
+  if (!Number.isInteger(n) || n < 0 || String(n) !== v.trim()) { _showAlert("Enter a whole number ≥ 0", "#ef4444"); return; }
+  sendCmd({ cmd: "set_count", val: n });
+}
 
 function resetCount() {
   const n = document.getElementById("cycleCountVal").textContent;
