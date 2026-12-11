@@ -7,7 +7,7 @@ eventlet.monkey_patch()
 
 import os
 
-from flask import Flask, render_template, session, redirect, url_for, request
+from flask import Flask, render_template, session, redirect, url_for, request, jsonify
 from flask_socketio import SocketIO
 from flask_sock import Sock
 
@@ -32,6 +32,9 @@ def require_login():
     if request.path in _PUBLIC_PATHS or request.path.startswith("/socket.io"):
         return
     if not session.get("authed"):
+        if request.path.startswith("/api/"):
+            # JSON so the page can show a message instead of failing to parse the login HTML
+            return jsonify({"error": "Session expired — reload the page to sign in"}), 401
         return redirect(url_for("login"))
 
 @app.route("/login", methods=["GET", "POST"])
