@@ -120,6 +120,16 @@ class MstStore:
         if self.enabled:
             self._q.put(("end_reason", reason, None, time.time()))
 
+    def shift_open_run_start(self, delta: int):
+        """Count was corrected mid-run: shift the open run's start count to match."""
+        if self.enabled:
+            self._q.put(("shift_start", delta, None, time.time()))
+
+    def latest_event(self, kind: str):
+        rows = self.api.select("mst_events", {"select": "ts,detail", "kind": f"eq.{kind}",
+                                              "order": "id.desc", "limit": 1})
+        return rows[0] if rows else None
+
     # ── writer greenthread ───────────────────────────────────────────────────
 
     def _writer(self):
@@ -132,6 +142,14 @@ class MstStore:
                     self._insert_event(a, b, t)
                 elif kind == "end_reason":
                     self._pending_end_reason = a
+                elif kind == "shift_start" and self._run_id is not None:
+                    rows = self.api.select("mst_runs", {"select": "start_cycles", "id": f"eq.{self._run_id}"})
+                    if rows:
+                        self.api.update("mst_runs", {"id": f"eq.{self._run_id}"},
+                                        {"start_cycles": rows[0]["start_cycles"] + a})
+                    # don't let the jump look like completed cycles
+                    if self._last_written and self._last_written.get("cycles") is not None:
+                        self._last_written["cycles"] += a
             except Exception as e:
                 print(f"[DB] write error: {e}")
                 eventlet.sleep(1)
@@ -148,7 +166,8 @@ class MstStore:
         # log cycle completions first, so the final cycle is attributed to the
         # run that is about to close
         prev = self._last_written
-        if prev and cycles is not None and prev.get("cycles") is not None and cycles > prev["cycles"]:
+        # exactly +1 only: a bigger jump is an operator correction, not a completed cycle
+        if prev and cycles is not None and prev.get("cycles") is not None and cycles == prev["cycles"] + 1:
             self._insert_event("cycle_complete", {"cycle": cycles}, t)
 
         # ── run bookkeeping ──

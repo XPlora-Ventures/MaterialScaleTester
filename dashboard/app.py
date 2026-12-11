@@ -11,6 +11,7 @@ from flask import Flask, render_template, session, redirect, url_for, request, j
 from flask_socketio import SocketIO
 from flask_sock import Sock
 
+from count_offset import CountOffset
 from db import MstStore
 from device_manager import DeviceManager
 from plug import PlugController
@@ -55,7 +56,9 @@ def logout():
 
 device_mgr = DeviceManager()
 store      = MstStore()
+counter    = CountOffset(store)
 plug_ctrl  = PlugController()
+device_mgr.set_transform(counter.adjust)
 
 # Last known hot-plate (smart plug) state; the plug is driven by the server,
 # so the ESP32 telemetry doesn't carry it.
@@ -120,7 +123,7 @@ def device_ws(ws):
 
 # ── Routes ────────────────────────────────────────────────────────────────────
 
-app.register_blueprint(create_blueprint(device_mgr, store, plug_ctrl, set_plug_state))
+app.register_blueprint(create_blueprint(device_mgr, store, plug_ctrl, set_plug_state, counter))
 
 @app.route("/")
 def index():

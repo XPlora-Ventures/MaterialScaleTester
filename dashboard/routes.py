@@ -39,7 +39,7 @@ def _run_range(store: MstStore, run_id: int):
 
 
 def create_blueprint(device_mgr: DeviceManager, store: MstStore, plug: PlugController,
-                     set_plug_state) -> Blueprint:
+                     set_plug_state, counter) -> Blueprint:
     bp = Blueprint("api", __name__)
 
     @bp.route("/api/status")
@@ -54,12 +54,36 @@ def create_blueprint(device_mgr: DeviceManager, store: MstStore, plug: PlugContr
     def api_command():
         if not device_mgr.connected:
             return jsonify({"ok": False, "error": "device not connected"}), 503
-        body = request.json or {}
+        body = dict(request.json or {})
         cmd = body.get("cmd")
         if cmd == "stop":
             store.note_end_reason("stopped")
         if cmd in _LOGGED_CMDS:
             store.record_event("cmd_" + cmd, {k: v for k, v in body.items() if k != "cmd"} or None)
+
+        if cmd == "set_count":
+            val = body.get("val")
+            if not isinstance(val, int) or val < 0:
+                return jsonify({"ok": False, "error": "count must be a whole number ≥ 0"}), 400
+            if counter.device_can_set_count:
+                counter.set(0)                    # board stores the real value from now on
+                device_mgr.send(body)
+            else:
+                if counter.raw_cycles is None:
+                    return jsonify({"ok": False, "error": "no telemetry from the ESP32 yet"}), 503
+                counter.set(val - counter.raw_cycles)   # older firmware: keep an offset on the server
+            return jsonify({"ok": True})
+
+        if cmd == "reset_count":
+            counter.set(0)
+
+        if cmd == "start" and body.get("target_cycles"):
+            dev_target = counter.device_target(int(body["target_cycles"]))
+            already_done = counter.raw_cycles if counter.raw_cycles is not None else 0
+            if dev_target <= already_done:
+                return jsonify({"ok": False, "error": "target is already reached — raise it or use 0 for no limit"}), 400
+            body["target_cycles"] = dev_target
+
         device_mgr.send(body)
         return jsonify({"ok": True})
 

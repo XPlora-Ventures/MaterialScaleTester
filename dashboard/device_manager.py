@@ -12,9 +12,13 @@ class DeviceManager:
         self._listeners = []
         self._last_telemetry = {}
         self._sd_queue = None    # set during an SD file transfer
+        self._transform = None   # applied to regular telemetry before it is stored/broadcast
 
     def add_listener(self, cb):
         self._listeners.append(cb)
+
+    def set_transform(self, fn):
+        self._transform = fn
 
     def attach(self, ws):
         with self._lock:
@@ -66,6 +70,8 @@ class DeviceManager:
                     self._sd_queue.put(msg)
             return
         if msg_type is None:    # only persist regular telemetry, not typed events
+            if self._transform:
+                msg = self._transform(msg)
             self._last_telemetry = msg
         for cb in self._listeners:
             try:
