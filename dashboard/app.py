@@ -11,8 +11,8 @@ from flask import Flask, render_template, session, redirect, url_for, request
 from flask_socketio import SocketIO
 from flask_sock import Sock
 
+from db import MstStore
 from device_manager import DeviceManager
-from logger import CsvLogger
 from plug import PlugController
 from routes import create_blueprint
 
@@ -51,8 +51,15 @@ def logout():
     return redirect(url_for("login"))
 
 device_mgr = DeviceManager()
-csv_logger = CsvLogger()
+store      = MstStore()
 plug_ctrl  = PlugController()
+
+# Last known hot-plate (smart plug) state; the plug is driven by the server,
+# so the ESP32 telemetry doesn't carry it.
+_plug_state = {"on": None}
+
+def set_plug_state(on: bool):
+    _plug_state["on"] = on
 
 def _on_telemetry(data: dict):
     msg_type = data.get("type")
@@ -63,17 +70,30 @@ def _on_telemetry(data: dict):
                 plug_ctrl.turn_on()
             else:
                 plug_ctrl.turn_off()
+            set_plug_state(bool(data.get("val")))
             socketio.emit("plug_state", {"on": bool(data.get("val"))})
         except Exception as e:
             print(f"[PLUG] set_plug from device error: {e}")
+            store.record_event("plug_error", {"error": str(e), "requested": bool(data.get("val"))})
         return
 
     if msg_type in ("thermal_fault", "thermal_cleared", "thermal_alert"):
+        if msg_type == "thermal_fault":
+            store.note_end_reason("thermal_fault")
+        store.record_event(msg_type, {"temp_c": data.get("temp_c"), "msg": data.get("msg")})
         socketio.emit("thermal_event", data)
         return
 
+    if msg_type == "boot":
+        store.record_event("device_boot", data)
+        socketio.emit("device_boot", data)
+        return
+
+    if msg_type is not None:
+        return
+
     socketio.emit("telemetry", data)
-    csv_logger.log_row(data)
+    store.record_telemetry(data, _plug_state["on"])
 
 device_mgr.add_listener(_on_telemetry)
 
@@ -82,6 +102,7 @@ device_mgr.add_listener(_on_telemetry)
 @sock.route("/ws/device")
 def device_ws(ws):
     device_mgr.attach(ws)
+    store.record_event("device_connected")
     socketio.emit("device_connected", True)
     try:
         while True:
@@ -91,11 +112,12 @@ def device_ws(ws):
             device_mgr.on_message(msg)
     finally:
         device_mgr.detach()
+        store.record_event("device_disconnected")
         socketio.emit("device_connected", False)
 
 # ── Routes ────────────────────────────────────────────────────────────────────
 
-app.register_blueprint(create_blueprint(device_mgr, csv_logger, plug_ctrl))
+app.register_blueprint(create_blueprint(device_mgr, store, plug_ctrl, set_plug_state))
 
 @app.route("/")
 def index():

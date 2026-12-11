@@ -4,6 +4,8 @@
 <meta charset="UTF-8">
 <title>Material Scale Tester</title>
 <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/uplot@1.6.30/dist/uPlot.iife.min.js"></script>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/uplot@1.6.30/dist/uPlot.min.css">
 <style>
   *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
   body { background: #0f1117; color: #e0e0e0; font-family: 'Segoe UI', sans-serif; min-height: 100vh; }
@@ -45,8 +47,8 @@
   }
   button.btn:hover { background: #2563eb; }
   button.btn:disabled { opacity: 0.4; cursor: not-allowed; }
-  button.btn.ghost { background: #252836; border: 1px solid #3a3d4a; color: #e0e0e0; }
-  button.btn.ghost:hover:not(:disabled) { background: #2f3340; }
+  button.btn.ghost, a.btn.ghost { background: #252836; border: 1px solid #3a3d4a; color: #e0e0e0; border-radius: 6px; }
+  button.btn.ghost:hover:not(:disabled), a.btn.ghost:hover { background: #2f3340; }
 
   .status-pill {
     display: inline-flex; align-items: center; gap: 6px;
@@ -84,6 +86,41 @@
     box-shadow: 0 4px 24px rgba(0,0,0,0.5); display: none; z-index: 100;
     max-width: 480px; width: calc(100% - 48px); text-align: center;
   }
+
+  /* ── History ── */
+  .seg { display: inline-flex; border: 1px solid #3a3d4a; border-radius: 6px; overflow: hidden; }
+  .seg button { background: #252836; border: none; color: #9ba3af; padding: 6px 11px;
+                font-size: 0.8rem; cursor: pointer; border-right: 1px solid #3a3d4a; }
+  .seg button:last-child { border-right: none; }
+  .seg button:hover { background: #2f3340; color: #e0e0e0; }
+  .seg button.active { background: #3b82f6; color: #fff; }
+  .hist-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 12px; }
+  .hist-title { font-size: 0.85rem; color: #e0e0e0; }
+  .hist-sub { font-size: 0.78rem; color: #6b7280; }
+  .live-tag { font-size: 0.7rem; color: #10b981; border: 1px solid #10b98155; border-radius: 10px;
+              padding: 1px 8px; letter-spacing: 0.05em; }
+  #histChart { width: 100%; min-height: 300px; position: relative; }
+  #histChart .u-legend { font-size: 0.78rem; color: #9ba3af; }
+  #histChart .u-legend th { font-weight: 400; }
+  .hist-msg { padding: 40px 0; text-align: center; color: #6b7280; font-size: 0.85rem; }
+  .phase-key { display: flex; gap: 14px; flex-wrap: wrap; font-size: 0.75rem; color: #9ba3af; margin-top: 6px; }
+  .phase-key i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+
+  table.data { width: 100%; border-collapse: collapse; font-size: 0.82rem; font-variant-numeric: tabular-nums; }
+  table.data th { text-align: left; color: #6b7280; font-weight: 500; font-size: 0.72rem;
+                  text-transform: uppercase; letter-spacing: 0.05em; padding: 0 10px 8px 0; white-space: nowrap; }
+  table.data td { padding: 7px 10px 7px 0; border-top: 1px solid #2a2d3a; white-space: nowrap; }
+  table.data tr.sel td { background: #1f2533; }
+  table.data td.notes { white-space: normal; color: #9ba3af; min-width: 120px; cursor: text; }
+  table.data a, table.data button.link { color: #60a5fa; background: none; border: none; cursor: pointer;
+                                         font-size: 0.8rem; text-decoration: none; padding: 0; margin-right: 10px; }
+  .tag { font-size: 0.72rem; border-radius: 10px; padding: 1px 8px; border: 1px solid #3a3d4a; color: #9ba3af; }
+  .tag.running { color: #10b981; border-color: #10b98155; }
+  .tag.bad { color: #f59e0b; border-color: #f59e0b55; }
+  .scroll-x { overflow-x: auto; }
+  .ev-list { margin-top: 10px; font-size: 0.78rem; color: #9ba3af; max-height: 130px; overflow-y: auto; }
+  .ev-list div { padding: 2px 0; }
+  .ev-list b { font-weight: 500; }
 </style>
 </head>
 <body>
@@ -192,7 +229,13 @@
     <div class="row">
       <label>Target cycles</label>
       <input type="number" id="targetCycles" value="0" min="0" max="9999" style="max-width:80px">
-      <span style="font-size:0.85rem;color:#9ba3af">cycles &nbsp;(0 = ∞)</span>
+      <span style="font-size:0.85rem;color:#9ba3af">total cycles &nbsp;(0 = ∞)</span>
+    </div>
+    <div class="row">
+      <label>Completed cycles</label>
+      <span id="cycleCountVal" style="font-size:1rem;color:#f3f4f6;font-variant-numeric:tabular-nums;min-width:40px">—</span>
+      <button class="btn ghost" id="btnResetCount" onclick="resetCount()" style="font-size:0.78rem;padding:5px 12px">Reset count</button>
+      <span style="font-size:0.75rem;color:#6b7280">kept across Start/Stop and reboots</span>
     </div>
     <div class="row" style="margin-top:4px">
       <button class="btn"       id="btnStart" onclick="cycleStart()">Start Cycle</button>
@@ -232,6 +275,43 @@
     </div>
   </div>
 
+  <!-- History -->
+  <div class="card" style="margin-bottom:16px">
+    <h3>History</h3>
+    <div class="hist-head">
+      <div class="seg" id="rangeSeg">
+        <button data-h="1">1h</button><button data-h="6" class="active">6h</button><button data-h="24">24h</button><button data-h="168">7d</button><button data-h="720">30d</button>
+      </div>
+      <span id="histTitle" class="hist-title"></span>
+      <span id="histLive" class="live-tag" style="display:none">LIVE</span>
+      <span id="histStep" class="hist-sub"></span>
+      <a id="histExport" class="btn ghost" style="margin-left:auto;font-size:0.78rem;padding:5px 12px;text-decoration:none" href="#">Export CSV</a>
+    </div>
+    <div id="histChart"><div class="hist-msg">Loading…</div></div>
+    <div class="phase-key">
+      <span><i style="background:#3b82f6"></i>Discharge</span>
+      <span><i style="background:#f59e0b"></i>Heating</span>
+      <span><i style="background:#06b6d4"></i>Cooling</span>
+      <span><i style="background:#6b7280"></i>Paused</span>
+      <span><i style="background:#ef4444;width:2px"></i>Thermal</span>
+      <span><i style="background:#a855f7;width:2px"></i>ESP32 reboot</span>
+      <span><i style="background:#10b981;width:2px"></i>Run start/end</span>
+    </div>
+    <div id="histEvents" class="ev-list"></div>
+  </div>
+
+  <!-- Runs -->
+  <div class="card" style="margin-bottom:16px">
+    <h3>Runs</h3>
+    <div id="runsTable" class="scroll-x" style="font-size:0.85rem;color:#6b7280">Loading…</div>
+    <div id="cyclesWrap" style="display:none;margin-top:18px">
+      <div class="hist-head" style="margin-bottom:8px">
+        <span id="cyclesTitle" class="hist-title"></span>
+      </div>
+      <div id="cyclesTable" class="scroll-x" style="max-height:340px;overflow-y:auto"></div>
+    </div>
+  </div>
+
   <!-- SD Card Explorer -->
   <div class="card" style="margin-bottom:16px">
     <h3>SD Card — File Explorer</h3>
@@ -266,6 +346,14 @@ socket.on("telemetry", d => {
   _updateCycleUI(d);
   _updateThermalUI(d);
   _updateMatrixUI(d);
+  _histLive(d);
+});
+
+socket.on("device_boot", d => {
+  _showAlert(d.restored
+    ? `ESP32 rebooted (${d.reason}) mid-run — run recovered and PAUSED. Press Resume to continue.`
+    : `ESP32 rebooted (${d.reason}).`, "#a855f7");
+  setTimeout(() => { histReload(); runsLoad(); }, 3000);
 });
 
 // Seed state from server on page load
@@ -289,6 +377,7 @@ socket.on("plug_state", d => { _setPlugPill(d.on); });
 
 // ── Cycle UI (display only — logic runs on ESP32) ─────────────────────────────
 let _lastState = "idle";
+let _runActive = null;
 let _lastCycleData = null;
 let _durSynced = false;
 
@@ -340,6 +429,11 @@ function _updateCycleUI(d) {
 
   _lastState = state;
 
+  document.getElementById("cycleCountVal").textContent = d.cycles ?? "—";
+  document.getElementById("btnResetCount").disabled = active;
+  if (_runActive !== null && _runActive !== active) setTimeout(runsLoad, 1500);
+  _runActive = active;
+
   // buttons
   document.getElementById("btnStart").disabled = active;
   document.getElementById("btnPause").disabled = !active;
@@ -371,7 +465,8 @@ function _updateCycleUI(d) {
 
   const pill = document.getElementById("cyclePhasePill");
   pill.className = "status-pill " + (paused ? "off" : "on");
-  pill.innerHTML = `<span class="dot" style="background:${color}"></span> ${phase.label}${paused ? " (PAUSED)" : ""}`;
+  const pausedTxt = paused ? (d.restored ? " (PAUSED — RECOVERED AFTER REBOOT)" : " (PAUSED)") : "";
+  pill.innerHTML = `<span class="dot" style="background:${color}"></span> ${phase.label}${pausedTxt}`;
 
   // Sync anchor from telemetry — both browsers share the same server time_left_ms
   _countdownAnchorMs   = d.time_left_ms || 0;
@@ -484,6 +579,12 @@ function cyclePauseResume() {
 }
 function cycleStop()        { sendCmd({ cmd: "stop" }); }
 
+function resetCount() {
+  const n = document.getElementById("cycleCountVal").textContent;
+  if (!confirm(`Reset the completed-cycle count (${n}) to 0?`)) return;
+  sendCmd({ cmd: "reset_count" });
+}
+
 // ── Helpers ───────────────────────────────────────────────────────────────────
 function _setPill(id, on, label) {
   const p = document.getElementById(id);
@@ -558,6 +659,321 @@ function _fmtBytes(b) {
   if (b < 1048576)  return (b / 1024).toFixed(1) + " KB";
   return (b / 1048576).toFixed(1) + " MB";
 }
+
+// ── History chart ─────────────────────────────────────────────────────────────
+const _phaseFill = {
+  humid: "rgba(59,130,246,0.13)", regen: "rgba(245,158,11,0.15)",
+  cooldown: "rgba(6,182,212,0.13)", paused: "rgba(107,114,128,0.18)",
+};
+const _evStyle = {
+  thermal_fault: { c: "#ef4444", label: "Thermal fault" },
+  thermal_alert: { c: "#ef4444", label: "Thermal alert" },
+  thermal_cleared: { c: "#10b981", label: "Thermal cleared", minor: true },
+  device_boot: { c: "#a855f7", label: "ESP32 reboot" },
+  run_start: { c: "#10b981", label: "Run start" },
+  run_end: { c: "#10b981", label: "Run end" },
+  device_disconnected: { c: "#6b7280", label: "ESP32 offline", minor: true },
+  device_connected: { c: "#6b7280", label: "ESP32 online", minor: true },
+};
+const _evNames = {
+  cmd_start: "Start", cmd_stop: "Stop", cmd_pause: "Pause", cmd_resume: "Resume",
+  cmd_reset_count: "Count reset", cmd_set_phase_config: "Config changed",
+  cmd_set_humidity: "Manual RH", cmd_set_drier: "Manual dry", cmd_set_pump: "Manual pump",
+  cmd_reset_thermal_fault: "Thermal fault reset", plug_manual: "Manual hot plate",
+  plug_error: "Plug error", cycle_complete: "Cycle complete",
+};
+
+// view = {hours} for a rolling window, or {run, open} for a specific run
+let _hist = { view: { hours: 6 }, data: null, plot: null, step: 10, events: [], lastLiveT: 0 };
+
+function _histUrl(base) {
+  const v = _hist.view;
+  return v.run ? `${base}?run=${v.run}` : `${base}?hours=${v.hours}`;
+}
+
+function _histIsLive() {
+  const v = _hist.view;
+  return v.run ? v.open : true;
+}
+
+async function histReload() {
+  const box = document.getElementById("histChart");
+  let res;
+  try {
+    const r = await fetch(_histUrl("/api/history"));
+    res = await r.json();
+    if (!r.ok) throw new Error(res.error || "request failed");
+  } catch (e) {
+    if (_hist.plot) { _hist.plot.destroy(); _hist.plot = null; }
+    box.innerHTML = `<div class="hist-msg">${String(e.message || e)}</div>`;
+    return;
+  }
+
+  _hist.step = res.step;
+  _hist.events = res.events || [];
+  document.getElementById("histStep").textContent =
+    res.step <= 10 ? "raw" : `avg per ${_fmtDur(res.step * 1000)}`;
+  document.getElementById("histLive").style.display = _histIsLive() ? "" : "none";
+  document.getElementById("histExport").href = _histUrl("/api/history/export");
+  document.getElementById("histTitle").textContent = _hist.view.run
+    ? `Run #${_hist.view.run}` : "";
+
+  // Build columnar arrays, inserting nulls across gaps so lines don't bridge outages.
+  const gap = Math.max(res.step * 3, 60);
+  const xs = [], t = [], lo = [], hi = [], st = [];
+  let prev = null;
+  for (const p of res.points) {
+    if (prev !== null && p.t - prev > gap) { xs.push(prev + 1); t.push(null); lo.push(null); hi.push(null); st.push(null); }
+    xs.push(p.t); t.push(p.temp); lo.push(p.tmin); hi.push(p.tmax); st.push(p.state);
+    prev = p.t;
+  }
+  _hist.data = [xs, t, lo, hi];
+  _hist.states = st;
+  _hist.from = res.from; _hist.to = res.to;
+  _hist.lastLiveT = xs.length ? xs[xs.length - 1] : 0;
+
+  _renderEventList();
+
+  if (!xs.length) {
+    if (_hist.plot) { _hist.plot.destroy(); _hist.plot = null; }
+    box.innerHTML = `<div class="hist-msg">No data in this range yet.</div>`;
+    return;
+  }
+  _histDraw();
+}
+
+function _histDraw() {
+  const box = document.getElementById("histChart");
+  if (_hist.plot) { _hist.plot.destroy(); _hist.plot = null; }
+  box.innerHTML = "";
+
+  const axis = { stroke: "#6b7280", grid: { stroke: "#2a2d3a", width: 1 }, ticks: { stroke: "#2a2d3a" },
+                 font: "11px Segoe UI, sans-serif" };
+  const opts = {
+    width: box.clientWidth, height: 300,
+    scales: { x: { time: true, range: () => _histXRange() } },
+    series: [
+      { value: (u, v) => v == null ? "—" : new Date(v * 1000).toLocaleString() },
+      { label: "Temp °C", stroke: "#f97316", width: 1.5, spanGaps: false,
+        value: (u, v) => v == null ? "—" : v.toFixed(1) },
+      { label: "min", stroke: "rgba(249,115,22,0.25)", width: 1, value: (u, v) => v == null ? "—" : v.toFixed(1) },
+      { label: "max", stroke: "rgba(249,115,22,0.25)", width: 1, value: (u, v) => v == null ? "—" : v.toFixed(1) },
+    ],
+    bands: [{ series: [3, 2], fill: "rgba(249,115,22,0.10)" }],
+    axes: [axis, { ...axis, label: "°C", labelSize: 14, size: 46 }],
+    cursor: { drag: { x: true, y: false } },
+    legend: { live: true },
+    hooks: {
+      drawClear: [_drawPhaseBands], draw: [_drawEventLines],
+      setSelect: [u => { if (u.select.width > 0) _hist.zoomed = true; }],
+    },
+  };
+  _hist.zoomed = false;
+  _hist.plot = new uPlot(opts, _hist.data, box);
+  // uPlot's double-click resets the zoom; resume following live data
+  box.addEventListener("dblclick", () => { _hist.zoomed = false; });
+}
+
+function _histXRange() {
+  if (_hist.view.run) {
+    const end = _hist.view.open ? Date.now() / 1000 : _hist.to;
+    return [_hist.from, end];
+  }
+  const now = Date.now() / 1000;
+  return [now - _hist.view.hours * 3600, now];
+}
+
+function _drawPhaseBands(u) {
+  const xs = u.data[0], st = _hist.states, ctx = u.ctx;
+  if (!xs || !st) return;
+  const top = u.bbox.top, h = u.bbox.height;
+  ctx.save();
+  for (let i = 0; i < xs.length; i++) {
+    const fill = _phaseFill[st[i]];
+    if (!fill) continue;
+    // each sample paints until the next one (capped at a few steps to respect gaps)
+    const xEnd = i + 1 < xs.length ? Math.min(xs[i + 1], xs[i] + Math.max(_hist.step * 3, 60)) : xs[i] + _hist.step;
+    const x0 = u.valToPos(xs[i], "x", true), x1 = u.valToPos(xEnd, "x", true);
+    ctx.fillStyle = fill;
+    ctx.fillRect(x0, top, Math.max(1, x1 - x0), h);
+  }
+  ctx.restore();
+}
+
+function _drawEventLines(u) {
+  const ctx = u.ctx, top = u.bbox.top, h = u.bbox.height;
+  ctx.save();
+  for (const e of _hist.events) {
+    const s = _evStyle[e.kind];
+    if (!s || s.minor) continue;
+    const x = Math.round(u.valToPos(e.t, "x", true));
+    if (x < u.bbox.left || x > u.bbox.left + u.bbox.width) continue;
+    ctx.strokeStyle = s.c; ctx.lineWidth = 1.5 * devicePixelRatio;
+    ctx.setLineDash(e.kind.startsWith("run_") ? [4 * devicePixelRatio, 3 * devicePixelRatio] : []);
+    ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x, top + h); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function _renderEventList() {
+  const el = document.getElementById("histEvents");
+  const evs = _hist.events.filter(e => e.kind !== "cycle_complete").slice(-60).reverse();
+  if (!evs.length) { el.innerHTML = ""; return; }
+  el.innerHTML = evs.map(e => {
+    const s = _evStyle[e.kind];
+    const name = s ? s.label : (_evNames[e.kind] || e.kind);
+    const color = s ? s.c : "#9ba3af";
+    const d = e.detail || {};
+    let extra = "";
+    if (e.kind === "device_boot") extra = ` — ${d.reason}${d.restored ? ", run recovered" : ""}`;
+    else if (e.kind === "run_end") extra = ` — ${d.reason}, ${d.cycles} cycles`;
+    else if (e.kind.startsWith("thermal_") && d.temp_c != null) extra = ` — ${Number(d.temp_c).toFixed(1)} °C`;
+    else if (e.kind === "cmd_start") extra = ` — ${d.humid_dur}/${d.regen_dur}/${d.cooldown_dur} min, target ${d.target_cycles || "∞"}`;
+    else if (["cmd_set_humidity","cmd_set_drier","cmd_set_pump"].includes(e.kind)) extra = d.val ? " on" : " off";
+    else if (e.kind === "plug_manual") extra = d.on ? " on" : " off";
+    return `<div><span style="color:#6b7280">${new Date(e.t * 1000).toLocaleString()}</span> &nbsp;<b style="color:${color}">${name}</b>${_esc(extra)}</div>`;
+  }).join("");
+}
+
+// Append live telemetry onto the chart (only when viewing a window that ends "now").
+function _histLive(d) {
+  if (!_hist.data || !_histIsLive() || d.temp_c === undefined) return;
+  const now = Date.now() / 1000;
+  if (now - _hist.lastLiveT < Math.min(_hist.step, 10)) return;
+  _hist.lastLiveT = now;
+  const [xs, t, lo, hi] = _hist.data;
+  const v = d.rtd_fault ? null : Number(d.temp_c);
+  xs.push(now); t.push(v); lo.push(v); hi.push(v); _hist.states.push(d.state);
+  // trim points that scrolled out of a rolling window
+  if (!_hist.view.run) {
+    const min = now - _hist.view.hours * 3600;
+    let k = 0; while (k < xs.length && xs[k] < min) k++;
+    if (k) { for (const a of [xs, t, lo, hi, _hist.states]) a.splice(0, k); }
+  }
+  if (!_hist.plot) { _histDraw(); return; }
+  _hist.plot.setData(_hist.data, !_hist.zoomed);
+}
+
+document.getElementById("rangeSeg").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  _selectRange(parseFloat(b.dataset.h));
+});
+
+function _selectRange(h) {
+  document.querySelectorAll("#rangeSeg button").forEach(x => x.classList.toggle("active", parseFloat(x.dataset.h) === h));
+  _hist.view = { hours: h };
+  _selectedRun = null;
+  document.getElementById("cyclesWrap").style.display = "none";
+  _renderRuns();
+  histReload();
+}
+
+window.addEventListener("resize", () => {
+  if (_hist.plot) _hist.plot.setSize({ width: document.getElementById("histChart").clientWidth, height: 300 });
+});
+
+// Refresh coarse views periodically so rollups and missed points catch up.
+setInterval(() => { if (_histIsLive() && _hist.step > 10) histReload(); }, 5 * 60 * 1000);
+
+// ── Runs ──────────────────────────────────────────────────────────────────────
+let _runs = [];
+let _selectedRun = null;
+
+async function runsLoad() {
+  const el = document.getElementById("runsTable");
+  try {
+    const r = await fetch("/api/runs");
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || "request failed");
+    _runs = d;
+  } catch (e) {
+    el.innerHTML = `<span>${_esc(String(e.message || e))}</span>`;
+    return;
+  }
+  _renderRuns();
+}
+
+const _reasonLabel = { stopped: "stopped", target_reached: "target reached", thermal_fault: "thermal fault" };
+
+function _renderRuns() {
+  const el = document.getElementById("runsTable");
+  if (!_runs.length) { el.innerHTML = "No runs recorded yet. A run is recorded from Start until it returns to idle."; return; }
+  el.innerHTML = `<table class="data"><thead><tr>
+      <th>Run</th><th>Started</th><th>Duration</th><th>Cycles</th><th>Cycle (min)</th><th>Status</th><th>Notes</th><th></th>
+    </tr></thead><tbody>${_runs.map(r => {
+      const open = r.ended == null;
+      const dur = ((open ? Date.now() / 1000 : r.ended) - r.started) * 1000;
+      const done = (r.end_cycles ?? r.start_cycles) - r.start_cycles;
+      const mins = [r.humid_ms, r.regen_ms, r.cooldown_ms].map(x => x ? Math.round(x / 60000) : "–").join("/");
+      const status = open ? `<span class="tag running">running</span>`
+        : `<span class="tag ${r.end_reason === "thermal_fault" ? "bad" : ""}">${_reasonLabel[r.end_reason] || r.end_reason || "ended"}</span>`;
+      return `<tr class="${_selectedRun === r.id ? "sel" : ""}">
+        <td>#${r.id}</td>
+        <td>${new Date(r.started * 1000).toLocaleString()}</td>
+        <td>${_fmtDur(dur)}</td>
+        <td title="count ${r.start_cycles} → ${r.end_cycles ?? r.start_cycles}">${done}${r.target_cycles ? " / " + (r.target_cycles - r.start_cycles) : ""}</td>
+        <td>${mins}</td>
+        <td>${status}</td>
+        <td class="notes" ondblclick="runEditNotes(${r.id})" title="Double-click to edit">${_esc(r.notes || "")}</td>
+        <td><button class="link" onclick="runView(${r.id})">View</button><a href="/api/history/export?run=${r.id}">CSV</a></td>
+      </tr>`;
+    }).join("")}</tbody></table>`;
+}
+
+async function runView(id) {
+  const r = _runs.find(x => x.id === id);
+  _selectedRun = id;
+  _hist.view = { run: id, open: r && r.ended == null };
+  document.querySelectorAll("#rangeSeg button").forEach(x => x.classList.remove("active"));
+  _renderRuns();
+  histReload();
+  document.getElementById("histChart").scrollIntoView({ behavior: "smooth", block: "center" });
+
+  const wrap = document.getElementById("cyclesWrap"), tbl = document.getElementById("cyclesTable");
+  wrap.style.display = "";
+  document.getElementById("cyclesTitle").textContent = `Run #${id} — per-cycle`;
+  tbl.innerHTML = "Loading…";
+  try {
+    const rows = await (await fetch(`/api/runs/${id}/cycles`)).json();
+    if (!rows.length) { tbl.innerHTML = "No cycle data."; return; }
+    const f = v => v == null ? "—" : Number(v).toFixed(1);
+    tbl.innerHTML = `<table class="data"><thead><tr>
+        <th>Cycle</th><th>Started</th><th>Length</th><th>Heating peak °C</th><th>Heating avg °C</th><th>Cooling min °C</th><th></th>
+      </tr></thead><tbody>${rows.map((c, i) => {
+        const next = rows[i + 1];
+        const len = ((next ? next.started : c.last_seen) - c.started) * 1000;
+        return `<tr><td>${c.cycle}</td><td>${new Date(c.started * 1000).toLocaleString()}</td>
+          <td>${_fmtDur(len)}${next ? "" : " …"}</td><td>${f(c.regen_peak)}</td><td>${f(c.regen_avg)}</td>
+          <td>${f(c.cooldown_min)}</td><td>${c.had_pause ? '<span class="tag">paused</span>' : ""}</td></tr>`;
+      }).join("")}</tbody></table>`;
+  } catch {
+    tbl.innerHTML = "Failed to load cycles.";
+  }
+}
+
+async function runEditNotes(id) {
+  const r = _runs.find(x => x.id === id); if (!r) return;
+  const notes = prompt(`Notes for run #${id}`, r.notes || "");
+  if (notes === null) return;
+  await fetch(`/api/runs/${id}/notes`, { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({ notes }) });
+  r.notes = notes; _renderRuns();
+}
+
+function _fmtDur(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  if (d) return `${d}d ${h}h`;
+  if (h) return `${h}h ${m}m`;
+  if (m) return `${m}m`;
+  return `${s}s`;
+}
+
+function _esc(s) {
+  return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+histReload();
+runsLoad();
 
 // ── Wall Plug ─────────────────────────────────────────────────────────────────
 function _setPlugPill(on) { _setPill("plugPill", on, on ? "ON" : "OFF"); }

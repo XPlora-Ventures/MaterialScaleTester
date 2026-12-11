@@ -7,12 +7,14 @@
 #include <ArduinoJson.h>
 #include <Preferences.h>
 #include <Adafruit_MAX31865.h>
+#include <esp_system.h>
 
 #include "pin_definitions.h"
 #include "wifi_config.h"
 
-#define FW_VERSION   "2.0.0"
+#define FW_VERSION   "2.1.0"
 #define TELEMETRY_MS  2000
+#define RUN_SAVE_MS   60000   // how often to checkpoint phase time-left to NVS
 
 // =============================================================================
 // PT1000 — MAX31865 (Board 1, Channel 1)
@@ -213,35 +215,51 @@ static uint32_t   g_humid_ms       = 13UL * 60000;
 static uint32_t   g_regen_ms       = 14UL * 60000;
 static uint32_t   g_cooldown_ms    = 32UL * 60000;
 static uint32_t   g_target_cycles  = 0;   // 0 = infinite
+static bool       g_run_restored   = false; // run state recovered from NVS at boot
 
-static void enterPhase(CycleState phase) {
-    g_cycle_state = phase;
-    int idx      = (phase == CycleState::HUMID) ? 0 : (phase == CycleState::REGEN) ? 1 : 2;
-    uint32_t dur = (phase == CycleState::HUMID) ? g_humid_ms :
-                   (phase == CycleState::REGEN)  ? g_regen_ms : g_cooldown_ms;
+static void runStateSave();  // defined after cycleTimeLeftMs()
+
+static void applyPhaseOutputs(CycleState phase) {
+    int idx = (phase == CycleState::HUMID) ? 0 : (phase == CycleState::REGEN) ? 1 : 2;
     const PhaseConfig &cfg = g_phase_cfg[idx];
     setSolenoid(g_solenoid_humid, MOSFET_CH0_P0, cfg.rh);
     setSolenoid(g_solenoid_drier, MOSFET_CH1_P0, cfg.dry);
     setSolenoid(g_solenoid_pump,  MOSFET_CH2_P0, cfg.pump);
     setPlug(cfg.hot_plate);
-    g_phase_end_ms = millis() + dur;
 }
 
+static void allOutputsOff() {
+    setSolenoid(g_solenoid_humid, MOSFET_CH0_P0, false);
+    setSolenoid(g_solenoid_drier, MOSFET_CH1_P0, false);
+    setSolenoid(g_solenoid_pump,  MOSFET_CH2_P0, false);
+    setPlug(false);
+}
+
+static void enterPhase(CycleState phase) {
+    g_cycle_state = phase;
+    uint32_t dur = (phase == CycleState::HUMID) ? g_humid_ms :
+                   (phase == CycleState::REGEN)  ? g_regen_ms : g_cooldown_ms;
+    applyPhaseOutputs(phase);
+    g_phase_end_ms = millis() + dur;
+    runStateSave();
+}
+
+// Start no longer clears the cycle count — the count carries across runs and
+// reboots until the operator explicitly sends "reset_count".
 static void cycleEngineStart(uint32_t humid_ms, uint32_t regen_ms, uint32_t cooldown_ms, uint32_t target) {
     g_humid_ms      = humid_ms;
     g_regen_ms      = regen_ms;
     g_cooldown_ms   = cooldown_ms;
     g_target_cycles = target;
-    cycleCountReset();
+    g_run_restored  = false;
     enterPhase(CycleState::HUMID);
 }
 
 static void cycleEngineStop() {
-    g_cycle_state = CycleState::IDLE;
-    setSolenoid(g_solenoid_humid, MOSFET_CH0_P0, false);
-    setSolenoid(g_solenoid_drier, MOSFET_CH1_P0, false);
-    setSolenoid(g_solenoid_pump,  MOSFET_CH2_P0, false);
-    setPlug(false);
+    g_cycle_state  = CycleState::IDLE;
+    g_run_restored = false;
+    allOutputsOff();
+    runStateSave();
 }
 
 static void cycleEnginePause() {
@@ -252,12 +270,17 @@ static void cycleEnginePause() {
     int32_t left = (int32_t)(g_phase_end_ms - millis());
     g_paused_left_ms = left > 0 ? (uint32_t)left : 0;
     g_cycle_state    = CycleState::PAUSED;
+    allOutputsOff();
+    runStateSave();
 }
 
 static void cycleEngineResume() {
     if (g_cycle_state != CycleState::PAUSED) return;
     g_cycle_state  = g_paused_from;
+    g_run_restored = false;
+    applyPhaseOutputs(g_cycle_state);
     g_phase_end_ms = millis() + g_paused_left_ms;
+    runStateSave();
 }
 
 static void cycleEngineTick() {
@@ -287,6 +310,80 @@ static uint32_t cycleTimeLeftMs() {
     if (g_cycle_state == CycleState::IDLE)      return 0;
     int32_t left = (int32_t)(g_phase_end_ms - millis());
     return left > 0 ? (uint32_t)left : 0;
+}
+
+// =============================================================================
+// NVS — run state (survives reboot / power loss)
+// =============================================================================
+
+struct RunState {
+    uint8_t  version;
+    uint8_t  state;        // CycleState
+    uint8_t  paused_from;  // CycleState
+    uint8_t  reserved;
+    uint32_t left_ms;
+    uint32_t humid_ms;
+    uint32_t regen_ms;
+    uint32_t cooldown_ms;
+    uint32_t target;
+};
+static const uint8_t RUN_STATE_VERSION = 1;
+
+static void runStateSave() {
+    RunState rs{};
+    rs.version     = RUN_STATE_VERSION;
+    rs.state       = (uint8_t)g_cycle_state;
+    rs.paused_from = (uint8_t)g_paused_from;
+    rs.left_ms     = cycleTimeLeftMs();
+    rs.humid_ms    = g_humid_ms;
+    rs.regen_ms    = g_regen_ms;
+    rs.cooldown_ms = g_cooldown_ms;
+    rs.target      = g_target_cycles;
+    prefs.putBytes("run", &rs, sizeof(rs));
+}
+
+static bool isRunningPhase(CycleState s) {
+    return s == CycleState::HUMID || s == CycleState::REGEN || s == CycleState::COOLDOWN;
+}
+
+// A run interrupted by a reboot comes back PAUSED at the same phase and
+// time-left (to within RUN_SAVE_MS). Outputs stay off until the operator
+// presses Resume — the hot plate is never re-energised unattended.
+static void runStateRestore() {
+    RunState rs{};
+    if (prefs.getBytes("run", &rs, sizeof(rs)) != sizeof(rs) || rs.version != RUN_STATE_VERSION) return;
+
+    if (rs.humid_ms)    g_humid_ms    = rs.humid_ms;
+    if (rs.regen_ms)    g_regen_ms    = rs.regen_ms;
+    if (rs.cooldown_ms) g_cooldown_ms = rs.cooldown_ms;
+    g_target_cycles = rs.target;
+
+    CycleState s     = (CycleState)rs.state;
+    CycleState phase = (s == CycleState::PAUSED) ? (CycleState)rs.paused_from : s;
+    if (!isRunningPhase(phase)) return;
+
+    g_paused_from    = phase;
+    g_paused_left_ms = rs.left_ms;
+    g_cycle_state    = CycleState::PAUSED;
+    g_run_restored   = true;
+    Serial.printf("[NVS] run restored: phase %d, %lu ms left — PAUSED\n",
+                  (int)phase, (unsigned long)rs.left_ms);
+}
+
+static const char* resetReasonName() {
+    switch (esp_reset_reason()) {
+        case ESP_RST_POWERON:  return "power_on";
+        case ESP_RST_EXT:      return "external";
+        case ESP_RST_SW:       return "software";
+        case ESP_RST_PANIC:    return "panic";
+        case ESP_RST_INT_WDT:  return "int_watchdog";
+        case ESP_RST_TASK_WDT: return "task_watchdog";
+        case ESP_RST_WDT:      return "watchdog";
+        case ESP_RST_DEEPSLEEP:return "deep_sleep";
+        case ESP_RST_BROWNOUT: return "brownout";
+        case ESP_RST_SDIO:     return "sdio";
+        default:               return "unknown";
+    }
 }
 
 static const char* phaseNameOf(CycleState s) {
@@ -343,6 +440,8 @@ static void emitTelemetry() {
     doc["total_cycle_ms"] = g_humid_ms + g_regen_ms + g_cooldown_ms;
     if (g_cycle_state == CycleState::PAUSED)
         doc["paused_from"] = phaseNameOf(g_paused_from);
+    if (g_run_restored)
+        doc["restored"]   = true;
     doc["temp_c"]         = g_pt1000_temp_c;
     doc["rtd_fault"]      = g_rtd_fault && (millis() - g_rtd_fault_since_ms >= 10000);
     doc["thermal"]        = thermalStateName();
@@ -370,6 +469,12 @@ static void handleCommand(const char *payload) {
         uint32_t tgt = doc["target_cycles"] | 0;
         cycleEngineStart(hms, rms, cms, tgt);
     } else if (strcmp(cmd, "stop")   == 0) { cycleEngineStop(); }
+    else if (strcmp(cmd, "reset_count") == 0) {
+        if (g_cycle_state == CycleState::IDLE) {
+            cycleCountReset();
+            Serial.println("[CYCLE] count reset by operator");
+        }
+    }
     else if (strcmp(cmd, "pause")  == 0) { cycleEnginePause(); }
     else if (strcmp(cmd, "resume") == 0) {
         float hd = doc["humid_dur"]    | -1.0f;
@@ -414,6 +519,22 @@ static void wsEvent(WStype_t type, uint8_t *payload, size_t length) {
             g_ws_connected = true;
             digitalWrite(LED_WIFI, HIGH);
             Serial.println("[WS] connected");
+            {
+                static bool s_boot_reported = false;
+                if (!s_boot_reported) {
+                    s_boot_reported = true;
+                    JsonDocument doc;
+                    doc["type"]     = "boot";
+                    doc["fw"]       = FW_VERSION;
+                    doc["reason"]   = resetReasonName();
+                    doc["restored"] = g_run_restored;
+                    doc["cycles"]   = g_cycle_count;
+                    wsSend(doc);
+                    // The smart plug lives on the server and may still be ON from
+                    // before the reboot. Nothing is running now, so force it off.
+                    if (!isRunningPhase(g_cycle_state)) setPlug(false);
+                }
+            }
             emitTelemetry();
             break;
         case WStype_DISCONNECTED:
@@ -600,6 +721,7 @@ void setup() {
     prefs.begin("mst", false);
     g_cycle_count = prefs.getULong("cycles", 0);
     phaseCfgLoad();
+    runStateRestore();
     Serial.printf("[NVS] cycle count = %lu\n", g_cycle_count);
 
     sdInit();
@@ -630,12 +752,18 @@ void setup() {
 void loop() {
     static uint32_t lastTelemetry = 0;
     static uint32_t lastPT1000    = 0;
+    static uint32_t lastRunSave   = 0;
 
     wifiCheck();
     ws.loop();
     cycleEngineTick();
 
     uint32_t now = millis();
+
+    if (isRunningPhase(g_cycle_state) && now - lastRunSave >= RUN_SAVE_MS) {
+        lastRunSave = now;
+        runStateSave();
+    }
 
     if (now - lastPT1000 >= 1000) {
         lastPT1000 = now;
